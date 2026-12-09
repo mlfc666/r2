@@ -1,0 +1,62 @@
+name: Sync upstream
+
+# 把 dickwu/r2 的 main 拉进本 fork（我们的提交只在 packaging/ 和
+# .github/workflows/mlfcrepo-package.yml，所以用 rebase 保持线性历史，
+# 等价于 GitHub 的 "Sync fork" fast-forward，但能带上我们自己的提交）。
+# 同时把上游新打的 tag 同步过来，release 才有落脚点。
+
+on:
+  schedule:
+    # 每天 03:00 CST（UTC 19:00），排在 MlfcRepo 04:00 巡检之前
+    - cron: '0 19 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  UPSTREAM: dickwu/r2
+  GIT_AUTHOR_NAME: github-actions[bot]
+  GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+  GIT_COMMITTER_NAME: github-actions[bot]
+  GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+
+jobs:
+  sync:
+    name: 合并上游 main
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: rebase 到上游 main
+        run: |
+          set -euo pipefail
+          git remote add upstream "https://github.com/$UPSTREAM.git" 2>/dev/null || true
+          git fetch --tags --prune upstream main
+          upstream_sha=$(git rev-parse upstream/main)
+          echo "上游 main: $(git log -1 --format='%h %s' upstream/main)"
+
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "已包含上游 main（$(git rev-parse --short "$upstream_sha")），无需同步"
+            exit 0
+          fi
+
+          behind=$(git rev-list --count "HEAD..upstream/main")
+          echo "落后上游 $behind 个提交，开始 rebase"
+          if ! GIT_EDITOR=true git rebase upstream/main; then
+            echo "::error::rebase 冲突，需要人工处理（git status 查看冲突文件）"
+            git rebase --abort || true
+            exit 1
+          fi
+          git log --oneline -5
+          git push origin HEAD:main --force-with-lease
+
+      - name: 同步上游 tag
+        run: |
+          set -euo pipefail
+          git fetch --tags upstream
+          # 已有的 tag 是 no-op；release.yml 在本 fork 里已禁用，推 tag 不会触发构建
+          git push origin --tags 2>&1 | tail -5 || true
+          echo "本仓库 tag 数：$(git tag | wc -l)"
