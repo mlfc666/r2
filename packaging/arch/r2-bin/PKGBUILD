@@ -1,6 +1,9 @@
 # Maintainer: Mlfc <1323230180@qq.com>
 # 把上游 release 的 .deb 安装树收进 Arch 包（与 MlfcRepo 里 gdut-course-grab 同款做法）。
 # 由 .github/workflows/mlfcrepo-package.yml 维护 pkgver / _tag / _asset / sha256。
+#
+# 捆绑的 ffmpeg sidecar（176 MB，压完 52 MB）单独打 r2-ffmpeg-bin：
+# 两样合在一个包里是 153 MB，超过 GitHub 单文件 100 MB 的限制，MlfcRepo 推不上去。
 
 pkgname=r2-bin
 pkgver=0.3.31
@@ -9,7 +12,7 @@ pkgdesc='Cloudflare R2 Client — 管理 R2 / S3 / MinIO / RustFS 的桌面客�
 arch=('x86_64')
 url='https://github.com/dickwu/r2'
 license=('MIT')
-depends=('gtk3' 'webkit2gtk-4.1' 'libayatana-appindicator')
+depends=('gtk3' 'webkit2gtk-4.1' 'libayatana-appindicator' 'r2-ffmpeg-bin')
 optdepends=(
   'gstreamer: 预览/播放媒体对象'
   'gst-plugins-good'
@@ -28,9 +31,11 @@ sha256sums=('__SHA256__')
 noextract=("$_asset")
 
 package() {
-  # .deb 的 data.tar.gz 就是完整安装树：usr/bin/r2、usr/bin/r2-ffmpeg、
-  # usr/lib/r2/{licenses,gstreamer-1.0}、hicolor 图标、桌面项
+  # .deb 的 data.tar.gz 就是完整安装树：usr/bin/r2、usr/lib/r2/*、hicolor 图标、桌面项
   bsdtar -xOf "$srcdir/$_asset" data.tar.gz | bsdtar --no-same-owner -xf - -C "$pkgdir"
+
+  # sidecar 由 r2-ffmpeg-bin 提供，Tauri 在 /usr/bin/r2-ffmpeg 找它（可执行文件的同级目录）
+  rm -f "$pkgdir/usr/bin/r2-ffmpeg"
 
   # 上游桌面项 Categories 为空，会落进启动器的 "Other"，这里补一份
   install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/r2.desktop" <<'EOF'

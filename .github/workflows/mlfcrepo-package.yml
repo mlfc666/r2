@@ -2,6 +2,10 @@ name: Arch package for MlfcRepo
 
 # 把上游 dickwu/r2 的 release 资产重打成 Arch 包，发到本仓库的 release，
 # 再通知 MlfcRepo 立刻同步 —— 与 vscpush / clipocr 的 release → 通知流程一致。
+#
+# 出两个包（GitHub 单文件上限 100 MB，合在一起是 153 MB）：
+#   r2-bin         应用本体（usr/bin/r2、图标、桌面项）
+#   r2-ffmpeg-bin  上游捆绑的 ffmpeg sidecar（usr/bin/r2-ffmpeg）
 
 on:
   workflow_dispatch:
@@ -23,7 +27,7 @@ env:
 
 jobs:
   arch-package:
-    name: 重打包 r2-bin
+    name: 重打包 r2-bin / r2-ffmpeg-bin
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
@@ -52,51 +56,74 @@ jobs:
             echo "::error::上游 $tag 没有 amd64 的 .deb 资产"
             exit 1
           fi
-          out="r2_${ver}_linux_amd64.pkg.tar.zst"
-          # 本仓库该 tag 的 release 已经有同名资产就不再重复打包
-          have=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets \
-            --jq '.assets[].name' 2>/dev/null | grep -cxF "$out" || true)
+
+          app_out="r2_${ver}_linux_amd64.pkg.tar.zst"
+          ffmpeg_out="r2-ffmpeg_${ver}_linux_amd64.pkg.tar.zst"
+          existing=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq '.assets[].name' 2>/dev/null || true)
+          have=0
+          if grep -qxF "$app_out" <<<"$existing" && grep -qxF "$ffmpeg_out" <<<"$existing"; then
+            have=1
+          fi
+
           {
             echo "tag=$tag"
             echo "ver=$ver"
             echo "asset=$asset"
-            echo "out=$out"
-            echo "have=${have:-0}"
+            echo "app_out=$app_out"
+            echo "ffmpeg_out=$ffmpeg_out"
+            echo "have=$have"
           } >> "$GITHUB_OUTPUT"
-          echo "上游 tag=$tag 资产=$asset 产物=$out 已存在=${have:-0}"
+          echo "上游 tag=$tag 资产=$asset"
+          echo "产物=$app_out + $ffmpeg_out 已存在=$have"
 
-      - name: 下载上游 deb 并打 Arch 包
+      - name: 下载上游 deb
         if: steps.up.outputs.have != '1'
-        run: |
-          set -euo pipefail
-          tag='${{ steps.up.outputs.tag }}'
-          ver='${{ steps.up.outputs.ver }}'
-          asset='${{ steps.up.outputs.asset }}'
-
-          work=/tmp/r2arch
-          rm -rf "$work" && mkdir -p "$work"
-          cp packaging/arch/PKGBUILD "$work/"
-          gh release download "$tag" --repo "$UPSTREAM" -p "$asset" -O "$work/$asset" --clobber
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          work=/tmp/r2arch
+          rm -rf "$work" && mkdir -p "$work"
+          gh release download '${{ steps.up.outputs.tag }}' --repo "$UPSTREAM" \
+            -p '${{ steps.up.outputs.asset }}' -O "$work/${{ steps.up.outputs.asset }}" --clobber
 
-      - name: makepkg
+      - name: makepkg（两个包）
         if: steps.up.outputs.have != '1'
         run: |
           set -euo pipefail
           work=/tmp/r2arch
-          asset='${{ steps.up.outputs.asset }}'
-          sha=$(sha256sum "$work/$asset" | cut -d' ' -f1)
-          sed -i "s|^pkgver=.*|pkgver=${{ steps.up.outputs.ver }}|" "$work/PKGBUILD"
-          sed -i "s|^_tag=.*|_tag='${{ steps.up.outputs.tag }}'|" "$work/PKGBUILD"
-          sed -i "s|^_asset=.*|_asset='$asset'|" "$work/PKGBUILD"
-          sed -i "s|__SHA256__|$sha|" "$work/PKGBUILD"
+          deb="$work/${{ steps.up.outputs.asset }}"
+          sha=$(sha256sum "$deb" | cut -d' ' -f1)
 
-          # makepkg 拒绝 root
           id -u builder >/dev/null 2>&1 || useradd -m builder
-          chown -R builder:builder "$work"
-          su -m builder -c "cd $work && makepkg -f --nodeps --noconfirm"
-          ls -la "$work"/*.pkg.tar.zst
+
+          for p in r2-bin r2-ffmpeg-bin; do
+            dir="$work/$p"
+            rm -rf "$dir" && mkdir -p "$dir"
+            cp "packaging/arch/$p/PKGBUILD" "$dir/PKGBUILD"
+            cp "$deb" "$dir/"
+            sed -i "s|^pkgver=.*|pkgver=${{ steps.up.outputs.ver }}|" "$dir/PKGBUILD"
+            sed -i "s|^_tag=.*|_tag='${{ steps.up.outputs.tag }}'|" "$dir/PKGBUILD"
+            sed -i "s|^_asset=.*|_asset='${{ steps.up.outputs.asset }}'|" "$dir/PKGBUILD"
+            sed -i "s|__SHA256__|$sha|" "$dir/PKGBUILD"
+            rm -f "$dir/${{ steps.up.outputs.asset }}"
+            cp "$deb" "$dir/"
+            chown -R builder:builder "$dir"
+            su -m builder -c "cd $dir && makepkg -f --nodeps --noconfirm"
+            ls -la "$dir"/*.pkg.tar.zst
+          done
+
+          # GitHub 单文件上限 100 MB，超了宁可让 CI 红
+          limit=$((95 * 1024 * 1024))
+          for f in "$work"/*/*.pkg.tar.zst; do
+            size=$(stat -c%s "$f")
+            echo "$(basename "$f"): $((size / 1024 / 1024)) MB"
+            if [ "$size" -gt "$limit" ]; then
+              echo "::error::$(basename "$f") 超过 95 MB，MlfcRepo 推不上 GitHub"
+              exit 1
+            fi
+          done
 
       - name: 发布到本仓库 release
         env:
@@ -104,35 +131,45 @@ jobs:
         run: |
           set -euo pipefail
           tag='${{ steps.up.outputs.tag }}'
-          out='${{ steps.up.outputs.out }}'
-          have='${{ steps.up.outputs.have }}'
+          work=/tmp/r2arch
+          mkdir -p /tmp/out
+          cp "$work/r2-bin"/*.pkg.tar.zst      "/tmp/out/${{ steps.up.outputs.app_out }}"
+          cp "$work/r2-ffmpeg-bin"/*.pkg.tar.zst "/tmp/out/${{ steps.up.outputs.ffmpeg_out }}"
 
-          if [ "$have" = "1" ]; then
-            echo "release $tag 已有 $out，跳过上传"
+          if [ '${{ steps.up.outputs.have }}' = '1' ]; then
+            echo "release $tag 已有两个产物，跳过上传"
             exit 0
           fi
-          cp /tmp/r2arch/*.pkg.tar.zst "/tmp/$out"
-          # tag 可能还没落到本仓库：先尽量从上游取，取不到就让 release 创建时基于 main
+
+          # tag 可能还没落到本仓库：先从上游取（已有标签时 push 会失败，忽略）
           git fetch --tags https://github.com/$UPSTREAM.git 2>/dev/null || true
           git push origin "refs/tags/$tag:refs/tags/$tag" 2>/dev/null || true
 
           notes_fn=/tmp/notes.md
           cat > "$notes_fn" <<EOF
-          由 \`${UPSTREAM}\` 的 ${tag} 重打包的 Arch Linux 包。
+          由 [\`${UPSTREAM}\`](https://github.com/${UPSTREAM}/releases/tag/${tag}) 的 \`${{ steps.up.outputs.asset }}\` 重打包的 Arch Linux 包。
 
-          - 包名：\`r2-bin\`（提供 \`r2\`）
-          - 架构：x86_64
-          - 安装：\`sudo pacman -U ${out}\`
-          - 已同步进 [MlfcRepo](https://github.com/mlfc666/MlfcRepo)
+          | 包 | 内容 |
+          | --- | --- |
+          | \`r2-bin\` | 应用本体（\`/usr/bin/r2\`、图标、桌面项），提供 \`r2\` |
+          | \`r2-ffmpeg-bin\` | 上游捆绑的 ffmpeg sidecar（\`/usr/bin/r2-ffmpeg\`） |
+
+          \`r2-bin\` 依赖 \`r2-ffmpeg-bin\`，两个都要装：
+
+          \`\`\`bash
+          sudo pacman -U ${{ steps.up.outputs.app_out }} ${{ steps.up.outputs.ffmpeg_out }}
+          \`\`\`
+
+          已同步进 [MlfcRepo](https://github.com/mlfc666/MlfcRepo)（\`pacman -S r2-bin\`）。
           EOF
 
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$tag" "/tmp/$out" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$tag" /tmp/out/*.zst --repo "$GITHUB_REPOSITORY" --clobber
           else
             gh release create "$tag" --repo "$GITHUB_REPOSITORY" \
               --title "r2 $tag · Mlfc Arch 包" \
               --notes-file "$notes_fn" \
-              "/tmp/$out"
+              /tmp/out/*.zst
           fi
 
       - name: 通知 MlfcRepo 同步
