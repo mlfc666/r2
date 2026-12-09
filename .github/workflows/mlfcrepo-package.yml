@@ -1,0 +1,158 @@
+name: Arch package for MlfcRepo
+
+# 把上游 dickwu/r2 的 release 资产重打成 Arch 包，发到本仓库的 release，
+# 再通知 MlfcRepo 立刻同步 —— 与 vscpush / clipocr 的 release → 通知流程一致。
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '上游 tag（留空自动取 dickwu/r2 的最新 release）'
+        required: false
+        default: ''
+        type: string
+  schedule:
+    # 每天 04:30 CST（UTC 20:30），错开 MlfcRepo 自己的 04:00 巡检
+    - cron: '30 20 * * *'
+
+permissions:
+  contents: write
+
+env:
+  UPSTREAM: dickwu/r2
+
+jobs:
+  arch-package:
+    name: 重打包 r2-bin
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - name: 安装打包工具
+        run: |
+          pacman -Syu --noconfirm --needed archlinux-keyring
+          pacman -S --noconfirm --needed base-devel git github-cli libarchive zstd
+
+      - uses: actions/checkout@v4
+
+      - name: 解析上游 tag 与资产
+        id: up
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG:-}"
+          if [ -z "$tag" ]; then
+            tag=$(gh release view --repo "$UPSTREAM" --json tagName --jq .tagName)
+          fi
+          ver="${tag#v}"
+          asset=$(gh release view "$tag" --repo "$UPSTREAM" --json assets --jq '.assets[].name' \
+            | grep -E '^r2_[0-9.]+_amd64\.deb$' | head -1 || true)
+          if [ -z "$asset" ]; then
+            echo "::error::上游 $tag 没有 amd64 的 .deb 资产"
+            exit 1
+          fi
+          out="r2_${ver}_linux_amd64.pkg.tar.zst"
+          # 本仓库该 tag 的 release 已经有同名资产就不再重复打包
+          have=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq '.assets[].name' 2>/dev/null | grep -cxF "$out" || true)
+          {
+            echo "tag=$tag"
+            echo "ver=$ver"
+            echo "asset=$asset"
+            echo "out=$out"
+            echo "have=${have:-0}"
+          } >> "$GITHUB_OUTPUT"
+          echo "上游 tag=$tag 资产=$asset 产物=$out 已存在=${have:-0}"
+
+      - name: 下载上游 deb 并打 Arch 包
+        if: steps.up.outputs.have != '1'
+        run: |
+          set -euo pipefail
+          tag='${{ steps.up.outputs.tag }}'
+          ver='${{ steps.up.outputs.ver }}'
+          asset='${{ steps.up.outputs.asset }}'
+
+          work=/tmp/r2arch
+          rm -rf "$work" && mkdir -p "$work"
+          cp packaging/arch/PKGBUILD "$work/"
+          gh release download "$tag" --repo "$UPSTREAM" -p "$asset" -O "$work/$asset" --clobber
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: makepkg
+        if: steps.up.outputs.have != '1'
+        run: |
+          set -euo pipefail
+          work=/tmp/r2arch
+          asset='${{ steps.up.outputs.asset }}'
+          sha=$(sha256sum "$work/$asset" | cut -d' ' -f1)
+          sed -i "s|^pkgver=.*|pkgver=${{ steps.up.outputs.ver }}|" "$work/PKGBUILD"
+          sed -i "s|^_tag=.*|_tag='${{ steps.up.outputs.tag }}'|" "$work/PKGBUILD"
+          sed -i "s|^_asset=.*|_asset='$asset'|" "$work/PKGBUILD"
+          sed -i "s|__SHA256__|$sha|" "$work/PKGBUILD"
+
+          # makepkg 拒绝 root
+          id -u builder >/dev/null 2>&1 || useradd -m builder
+          chown -R builder:builder "$work"
+          su -m builder -c "cd $work && makepkg -f --nodeps --noconfirm"
+          ls -la "$work"/*.pkg.tar.zst
+
+      - name: 发布到本仓库 release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag='${{ steps.up.outputs.tag }}'
+          out='${{ steps.up.outputs.out }}'
+          have='${{ steps.up.outputs.have }}'
+
+          if [ "$have" = "1" ]; then
+            echo "release $tag 已有 $out，跳过上传"
+            exit 0
+          fi
+          cp /tmp/r2arch/*.pkg.tar.zst "/tmp/$out"
+          # tag 可能还没落到本仓库：先尽量从上游取，取不到就让 release 创建时基于 main
+          git fetch --tags https://github.com/$UPSTREAM.git 2>/dev/null || true
+          git push origin "refs/tags/$tag:refs/tags/$tag" 2>/dev/null || true
+
+          notes_fn=/tmp/notes.md
+          cat > "$notes_fn" <<EOF
+          由 \`${UPSTREAM}\` 的 ${tag} 重打包的 Arch Linux 包。
+
+          - 包名：\`r2-bin\`（提供 \`r2\`）
+          - 架构：x86_64
+          - 安装：\`sudo pacman -U ${out}\`
+          - 已同步进 [MlfcRepo](https://github.com/mlfc666/MlfcRepo)
+          EOF
+
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$tag" "/tmp/$out" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" \
+              --title "r2 $tag · Mlfc Arch 包" \
+              --notes-file "$notes_fn" \
+              "/tmp/$out"
+          fi
+
+      - name: 通知 MlfcRepo 同步
+        if: success()
+        env:
+          MLFCREPO_TOKEN: ${{ secrets.MLFCREPO_TOKEN }}
+        run: |
+          if [ -z "${MLFCREPO_TOKEN:-}" ]; then
+            echo "::warning::未配置 MLFCREPO_TOKEN，跳过同步（MlfcRepo 每日巡检仍会跟上）"
+            exit 0
+          fi
+          code=$(curl -sS -o /tmp/d.out -w '%{http_code}' -X POST \
+            -H "Authorization: Bearer $MLFCREPO_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/mlfc666/MlfcRepo/dispatches" \
+            -d "{\"event_type\":\"upstream-release\",\"client_payload\":{\"repo\":\"$GITHUB_REPOSITORY\",\"tag\":\"${{ steps.up.outputs.tag }}\"}}")
+          if [ "$code" = "204" ]; then
+            echo "✓ 已通知 MlfcRepo 同步"
+          else
+            echo "::error::通知失败 HTTP $code: $(cat /tmp/d.out)"
+            exit 1
+          fi
