@@ -1,0 +1,39 @@
+# Maintainer: Mlfc <1323230180@qq.com>
+# r2-bin 捆绑的 ffmpeg sidecar（BtbN 的 GPL 静态构建，随上游 .deb 一起发布）。
+# 拆成单独一个包是为了让每个 .pkg.tar.zst 都小于 GitHub 的单文件 100 MB 限制。
+
+pkgname=r2-ffmpeg-bin
+pkgver=0.3.31
+pkgrel=1
+pkgdesc='r2 客户端捆绑的 ffmpeg sidecar（GPL 静态构建）'
+arch=('x86_64')
+url='https://github.com/dickwu/r2'
+license=('GPL-3.0-or-later')
+depends=('glibc')
+provides=('r2-ffmpeg')
+conflicts=('r2-ffmpeg')
+options=('!strip' '!debug')
+
+_tag='v0.3.31'
+_asset='r2_0.3.31_amd64.deb'
+
+source=("$_asset::https://github.com/dickwu/r2/releases/download/${_tag}/${_asset}")
+sha256sums=('__SHA256__')
+noextract=("$_asset")
+
+package() {
+  local tmp
+  tmp=$(mktemp -d)
+  bsdtar -xOf "$srcdir/$_asset" data.tar.gz | bsdtar --no-same-owner -xf - -C "$tmp"
+
+  # Tauri 的 sidecar 路径是「可执行文件同目录 + 名字 r2-ffmpeg」
+  install -Dm755 "$tmp/usr/bin/r2-ffmpeg" "$pkgdir/usr/bin/r2-ffmpeg"
+
+  # 许可证随包带走
+  install -Dm644 "$tmp/usr/lib/r2/licenses/FFMPEG-NOTICE.md" \
+    "$pkgdir/usr/share/licenses/$pkgname/FFMPEG-NOTICE.md"
+  install -Dm644 "$tmp/usr/lib/r2/licenses/GPL-3.0.txt" \
+    "$pkgdir/usr/share/licenses/$pkgname/GPL-3.0.txt"
+
+  rm -rf "$tmp"
+}
