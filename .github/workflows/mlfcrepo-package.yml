@@ -126,6 +126,9 @@ jobs:
           done
 
       - name: 发布到本仓库 release
+        # 产物已存在时下载与打包都被跳过，这一步也必须跳过 ——
+        # 否则下面的 cp 找不到 /tmp/r2arch 里的包，直接失败。
+        if: steps.up.outputs.have != '1'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -135,11 +138,6 @@ jobs:
           mkdir -p /tmp/out
           cp "$work/r2-bin"/*.pkg.tar.zst      "/tmp/out/${{ steps.up.outputs.app_out }}"
           cp "$work/r2-ffmpeg-bin"/*.pkg.tar.zst "/tmp/out/${{ steps.up.outputs.ffmpeg_out }}"
-
-          if [ '${{ steps.up.outputs.have }}' = '1' ]; then
-            echo "release $tag 已有两个产物，跳过上传"
-            exit 0
-          fi
 
           # tag 可能还没落到本仓库：先从上游取（已有标签时 push 会失败，忽略）
           git fetch --tags https://github.com/$UPSTREAM.git 2>/dev/null || true
