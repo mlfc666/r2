@@ -2,13 +2,17 @@
 # 把上游 release 的 .deb 安装树收进 Arch 包（与 MlfcRepo 里 gdut-course-grab 同款做法）。
 # 由 .github/workflows/mlfcrepo-package.yml 维护 pkgver / _tag / _asset / sha256。
 #
+# 本 fork 的改名：可执行文件是 /usr/bin/cfr2（不是上游的 /usr/bin/r2），
+# 避免和 radare2 的 r2 命令撞名。桌面项、图标也统一成 cfr2。
+#
 # 捆绑的 ffmpeg sidecar（176 MB，压完 52 MB）单独打 r2-ffmpeg-bin：
 # 两样合在一个包里是 153 MB，超过 GitHub 单文件 100 MB 的限制，MlfcRepo 推不上去。
+# sidecar 的文件名保持 r2-ffmpeg 不变——程序按「可执行文件同目录 / r2-ffmpeg」查找它。
 
-pkgname=r2-bin
+pkgname=cfr2-bin
 pkgver=0.3.31
 pkgrel=1
-pkgdesc='Cloudflare R2 Client — 管理 R2 / S3 / MinIO / RustFS 的桌面客户端'
+pkgdesc='Cloudflare R2 Client — 管理 R2 / S3 / MinIO / RustFS 的桌面客户端（命令 cfr2）'
 arch=('x86_64')
 url='https://github.com/dickwu/r2'
 license=('MIT')
@@ -19,8 +23,9 @@ optdepends=(
   'gst-plugins-bad'
   'gst-libav'
 )
-provides=('r2')
-conflicts=('r2')
+provides=('cfr2')
+conflicts=('r2' 'r2-bin')
+replaces=('r2-bin')
 options=('!strip' '!debug')
 
 _tag='v0.3.31'
@@ -34,19 +39,30 @@ package() {
   # .deb 的 data.tar.gz 就是完整安装树：usr/bin/r2、usr/lib/r2/*、hicolor 图标、桌面项
   bsdtar -xOf "$srcdir/$_asset" data.tar.gz | bsdtar --no-same-owner -xf - -C "$pkgdir"
 
-  # sidecar 由 r2-ffmpeg-bin 提供，Tauri 在 /usr/bin/r2-ffmpeg 找它（可执行文件的同级目录）
+  # sidecar 由 r2-ffmpeg-bin 提供，程序在 /usr/bin/r2-ffmpeg 找它（可执行文件的同级目录）
   rm -f "$pkgdir/usr/bin/r2-ffmpeg"
 
-  # 上游桌面项 Categories 为空，会落进启动器的 "Other"，这里补一份
-  install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/r2.desktop" <<'EOF'
+  # 可执行文件改名：/usr/bin/r2 → /usr/bin/cfr2
+  mv "$pkgdir/usr/bin/r2" "$pkgdir/usr/bin/cfr2"
+
+  # 图标 r2.png → cfr2.png（hicolor 各尺寸）
+  local icon
+  while IFS= read -r -d '' icon; do
+    mv "$icon" "${icon%r2.png}cfr2.png"
+  done < <(find "$pkgdir/usr/share/icons" -type f -name 'r2.png' -print0)
+
+  # 桌面项换成 cfr2：Exec/Icon/StartupWMClass 都跟着新名字走
+  # （WM_CLASS 默认取 argv[0] 的 basename，改名后是 cfr2）
+  rm -f "$pkgdir/usr/share/applications/r2.desktop"
+  install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/cfr2.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
-Name=r2
+Name=cfr2
 Comment=Cloudflare R2 / S3 storage client
-Exec=r2
-Icon=r2
+Exec=cfr2
+Icon=cfr2
 Terminal=false
 Categories=Utility;Network;FileTools;
-StartupWMClass=r2
+StartupWMClass=cfr2
 EOF
 }
