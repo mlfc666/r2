@@ -4,7 +4,7 @@ name: Arch package for MlfcRepo
 # 再通知 MlfcRepo 立刻同步 —— 与 vscpush / clipocr 的 release → 通知流程一致。
 #
 # 出两个包（GitHub 单文件上限 100 MB，合在一起是 153 MB）：
-#   r2-bin         应用本体（usr/bin/r2、图标、桌面项）
+#   cfr2-bin       应用本体（usr/bin/cfr2、图标、桌面项；本 fork 把命令从 r2 改名成 cfr2）
 #   r2-ffmpeg-bin  上游捆绑的 ffmpeg sidecar（usr/bin/r2-ffmpeg）
 
 on:
@@ -27,7 +27,7 @@ env:
 
 jobs:
   arch-package:
-    name: 重打包 r2-bin / r2-ffmpeg-bin
+    name: 重打包 cfr2-bin / r2-ffmpeg-bin
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
@@ -57,7 +57,7 @@ jobs:
             exit 1
           fi
 
-          app_out="r2_${ver}_linux_amd64.pkg.tar.zst"
+          app_out="cfr2_${ver}_linux_amd64.pkg.tar.zst"
           ffmpeg_out="r2-ffmpeg_${ver}_linux_amd64.pkg.tar.zst"
           existing=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets \
             --jq '.assets[].name' 2>/dev/null || true)
@@ -98,7 +98,7 @@ jobs:
 
           id -u builder >/dev/null 2>&1 || useradd -m builder
 
-          for p in r2-bin r2-ffmpeg-bin; do
+          for p in cfr2-bin r2-ffmpeg-bin; do
             dir="$work/$p"
             rm -rf "$dir" && mkdir -p "$dir"
             cp "packaging/arch/$p/PKGBUILD" "$dir/PKGBUILD"
@@ -136,7 +136,7 @@ jobs:
           tag='${{ steps.up.outputs.tag }}'
           work=/tmp/r2arch
           mkdir -p /tmp/out
-          cp "$work/r2-bin"/*.pkg.tar.zst      "/tmp/out/${{ steps.up.outputs.app_out }}"
+          cp "$work/cfr2-bin"/*.pkg.tar.zst    "/tmp/out/${{ steps.up.outputs.app_out }}"
           cp "$work/r2-ffmpeg-bin"/*.pkg.tar.zst "/tmp/out/${{ steps.up.outputs.ffmpeg_out }}"
 
           # tag 可能还没落到本仓库：先从上游取（已有标签时 push 会失败，忽略）
@@ -149,16 +149,16 @@ jobs:
 
           | 包 | 内容 |
           | --- | --- |
-          | \`r2-bin\` | 应用本体（\`/usr/bin/r2\`、图标、桌面项），提供 \`r2\` |
+          | \`cfr2-bin\` | 应用本体（\`/usr/bin/cfr2\`、图标、桌面项），提供 \`cfr2\` |
           | \`r2-ffmpeg-bin\` | 上游捆绑的 ffmpeg sidecar（\`/usr/bin/r2-ffmpeg\`） |
 
-          \`r2-bin\` 依赖 \`r2-ffmpeg-bin\`，两个都要装：
+          \`cfr2-bin\` 依赖 \`r2-ffmpeg-bin\`，两个都要装：
 
           \`\`\`bash
           sudo pacman -U ${{ steps.up.outputs.app_out }} ${{ steps.up.outputs.ffmpeg_out }}
           \`\`\`
 
-          已同步进 [MlfcRepo](https://github.com/mlfc666/MlfcRepo)（\`pacman -S r2-bin\`）。
+          已同步进 [MlfcRepo](https://github.com/mlfc666/MlfcRepo)（\`pacman -S cfr2-bin\`）。
           EOF
 
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
